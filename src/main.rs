@@ -400,15 +400,19 @@ async fn handle_text_intelligence(
             "Deepgram API Error (status {}): {}",
             dg_status, dg_body_text
         );
+        let fallback = if has_url {
+            "Failed to process URL"
+        } else {
+            "Failed to process text"
+        };
+        let dg_err_msg = serde_json::from_str::<serde_json::Value>(&dg_body_text)
+            .ok()
+            .and_then(|v| v["err_msg"].as_str().map(str::to_owned));
         return error_response(
             StatusCode::BAD_REQUEST,
             "processing_error",
             error_code,
-            if has_url {
-                "Failed to process URL"
-            } else {
-                "Failed to process text"
-            },
+            dg_err_msg.as_deref().unwrap_or(fallback),
         );
     }
 
