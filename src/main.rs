@@ -285,8 +285,8 @@ async fn handle_text_intelligence(
         );
     }
 
-    // If URL provided, fetch the text content from it
-    let text_content = if has_url {
+    // A URL is passed to Deepgram, which fetches it; this server never does.
+    let dg_body = if has_url {
         let url_str = body.url.as_ref().unwrap();
 
         // Validate URL format
@@ -299,51 +299,27 @@ async fn handle_text_intelligence(
             );
         }
 
-        let client = reqwest::Client::new();
-        match client.get(url_str).send().await {
-            Ok(resp) => {
-                if !resp.status().is_success() {
-                    return error_response(
-                        StatusCode::BAD_REQUEST,
-                        "validation_error",
-                        "INVALID_URL",
-                        &format!("Failed to fetch URL: {}", resp.status()),
-                    );
-                }
-                match resp.text().await {
-                    Ok(text) => text,
-                    Err(e) => {
-                        return error_response(
-                            StatusCode::BAD_REQUEST,
-                            "validation_error",
-                            "INVALID_URL",
-                            &format!("Failed to read URL content: {}", e),
-                        );
-                    }
-                }
-            }
-            Err(e) => {
-                return error_response(
-                    StatusCode::BAD_REQUEST,
-                    "validation_error",
-                    "INVALID_URL",
-                    &format!("Failed to fetch URL: {}", e),
-                );
-            }
-        }
+        serde_json::json!({ "url": url_str })
     } else {
-        body.text.unwrap_or_default()
-    };
+        let text_content = body.text.clone().unwrap_or_default();
 
-    // Check for empty text
-    if text_content.trim().is_empty() {
-        return error_response(
-            StatusCode::BAD_REQUEST,
-            "validation_error",
-            "EMPTY_TEXT",
-            "Text content cannot be empty",
-        );
-    }
+        // Check for empty text
+        if text_content.trim().is_empty() {
+            return error_response(
+                StatusCode::BAD_REQUEST,
+                "validation_error",
+                "EMPTY_TEXT",
+                "Text content cannot be empty",
+            );
+        }
+
+        serde_json::json!({ "text": text_content })
+    };
+    let error_code = if has_url {
+        "INVALID_URL"
+    } else {
+        "INVALID_TEXT"
+    };
 
     // Extract query parameters for intelligence features
     let language = params.language.unwrap_or_else(|| "en".to_string());
@@ -381,9 +357,6 @@ async fn handle_text_intelligence(
         dg_url.push_str("&intents=true");
     }
 
-    // Build request body for Deepgram
-    let dg_body = serde_json::json!({ "text": text_content });
-
     // Call Deepgram Read API
     let client = reqwest::Client::new();
     let dg_resp = match client
@@ -401,8 +374,8 @@ async fn handle_text_intelligence(
             return error_response(
                 StatusCode::BAD_REQUEST,
                 "processing_error",
-                "INVALID_TEXT",
-                &format!("Failed to process text: {}", e),
+                error_code,
+                &format!("Failed to process request: {}", e),
             );
         }
     };
@@ -427,11 +400,19 @@ async fn handle_text_intelligence(
             "Deepgram API Error (status {}): {}",
             dg_status, dg_body_text
         );
+        let fallback = if has_url {
+            "Failed to process URL"
+        } else {
+            "Failed to process text"
+        };
+        let dg_err_msg = serde_json::from_str::<serde_json::Value>(&dg_body_text)
+            .ok()
+            .and_then(|v| v["err_msg"].as_str().map(str::to_owned));
         return error_response(
             StatusCode::BAD_REQUEST,
             "processing_error",
-            "INVALID_TEXT",
-            "Failed to process text",
+            error_code,
+            dg_err_msg.as_deref().unwrap_or(fallback),
         );
     }
 
